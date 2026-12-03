@@ -11,6 +11,7 @@ from zmanim_bot.miniapp.api import register_miniapp_api
 from zmanim_bot.misc import dp, logger, bot
 from zmanim_bot.texts.commands import commands
 from zmanim_bot.utils import ensure_mongo_index
+from zmanim_bot.webhook_guard import make_webhook_guard, register_webhook_secret
 
 sentry_sdk.init(dsn=config.SENTRY_KEY, integrations=[AioHttpIntegration()])
 
@@ -32,6 +33,13 @@ async def _start_dev_miniapp_api():
 
 
 async def on_start(_):
+    if config.IS_PROD:
+        # Runs inside aiohttp's on_startup, before the server listens, so the
+        # guard and Telegram agree from the first update. Raises (and the bot
+        # does not start) if Telegram has no webhook or refuses the call.
+        url = await register_webhook_secret(bot, config.WEBHOOK_SECRET)
+        logger.info('Webhook secret token registered with Telegram for %s', url)
+
     setup_middlewares()
     register_handlers()
 
@@ -56,7 +64,7 @@ if __name__ == '__main__':
     if config.IS_PROD:
         # The mini-app API rides on the same aiohttp server as the webhook
         # (start_webhook can't take a prebuilt app, so set_webhook + run_app).
-        app = web.Application()
+        app = web.Application(middlewares=[make_webhook_guard(config.WEBHOOK_PATH, config.WEBHOOK_SECRET)])
         register_miniapp_api(app, MINIAPP_API_PATH)
         executor = set_webhook(dp, config.WEBHOOK_PATH, on_startup=on_start, web_app=app)
         executor.run_app()
