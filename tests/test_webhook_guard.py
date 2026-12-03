@@ -1,11 +1,12 @@
-"""The webhook guard: what must and must not reach the update handler."""
+"""The webhook guard and secret registration: what must and must not reach the update handler."""
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from zmanim_bot.webhook_guard import SECRET_HEADER, make_webhook_guard
+from zmanim_bot.webhook_guard import SECRET_HEADER, make_webhook_guard, register_webhook_secret
 
 WEBHOOK_PATH = '/zmanim_bot'
 SECRET = 'a' * 48
@@ -57,3 +58,52 @@ def test_webhook_guard(method, path, headers, status, calls):
 def test_empty_secret_is_refused():
     with pytest.raises(ValueError):
         make_webhook_guard(WEBHOOK_PATH, '')
+
+
+class _FakeBot:
+    """Stands in for aiogram's Bot: records set_webhook calls, returns a fixed WebhookInfo."""
+
+    def __init__(self, info: SimpleNamespace, fail: bool = False):
+        self.info, self.fail, self.calls = info, fail, []
+
+    async def get_webhook_info(self):
+        return self.info
+
+    async def set_webhook(self, url, **kwargs):
+        if self.fail:
+            raise RuntimeError('Telegram refused')
+        self.calls.append((url, kwargs))
+        return True
+
+
+def _info(**overrides) -> SimpleNamespace:
+    info = dict(
+        url='https://tg.example/zmanim_bot',
+        ip_address='203.0.113.7',  # what Telegram resolved; must not be pinned
+        max_connections=40,
+        allowed_updates=['message', 'callback_query'],
+    )
+    info.update(overrides)
+    return SimpleNamespace(**info)
+
+
+def test_registration_keeps_settings_adds_secret_and_never_pins_the_ip():
+    bot = _FakeBot(_info())
+    assert asyncio.run(register_webhook_secret(bot, SECRET)) == 'https://tg.example/zmanim_bot'
+    assert bot.calls == [(
+        'https://tg.example/zmanim_bot',
+        {'max_connections': 40, 'allowed_updates': ['message', 'callback_query'], 'secret_token': SECRET},
+    )]
+
+
+@pytest.mark.parametrize('url', ['', None])
+def test_registration_without_a_webhook_fails_loudly(url):
+    bot = _FakeBot(_info(url=url))
+    with pytest.raises(RuntimeError):
+        asyncio.run(register_webhook_secret(bot, SECRET))
+    assert bot.calls == []
+
+
+def test_registration_error_propagates():
+    with pytest.raises(RuntimeError):
+        asyncio.run(register_webhook_secret(_FakeBot(_info(), fail=True), SECRET))

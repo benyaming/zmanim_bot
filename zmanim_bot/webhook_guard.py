@@ -35,3 +35,27 @@ def make_webhook_guard(webhook_path: str, secret: str):
         return await handler(request)
 
     return webhook_guard
+
+
+async def register_webhook_secret(bot, secret: str) -> str:
+    """Re-register the existing webhook with Telegram, adding `secret` as secret_token.
+
+    The webhook URL is managed outside this code, so keep it, max_connections and
+    allowed_updates as Telegram reports them; pending updates are kept. Deliberately
+    not `ip_address`: getWebhookInfo reports the address Telegram currently resolved,
+    and passing it back would pin a DNS-managed webhook to that IP.
+
+    Fails loudly (no webhook registered, or Telegram refuses): a bot that keeps
+    running while Telegram does not send the secret would answer 401 to every update.
+    Returns the URL it registered.
+    """
+    info = await bot.get_webhook_info()
+    if not info.url:
+        raise RuntimeError('No webhook is registered with Telegram; set it before starting in prod')
+    await bot.set_webhook(
+        info.url,
+        max_connections=info.max_connections,
+        allowed_updates=info.allowed_updates,
+        secret_token=secret,
+    )
+    return info.url
