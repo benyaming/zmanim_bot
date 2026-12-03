@@ -65,7 +65,17 @@ raqm, so production is unaffected.
 
 `Dockerfile` (base `python:3.10-slim`, installs `libraqm-dev`) runs
 `uv sync --frozen` and `uv run --no-sync python main.py`. In prod, set `IS_PROD`
-to switch to webhook mode (`start_webhook`, `WEBHOOK_PATH`).
+to switch to webhook mode (`start_webhook`, `WEBHOOK_PATH`). Prod also requires
+`WEBHOOK_SECRET` (32-256 chars of `A-Za-z0-9_-`; the bot refuses to start
+without it): on startup the bot re-registers the existing webhook URL with this
+`secret_token`, and `zmanim_bot/webhook_guard.py` answers 401 to webhook
+requests that lack it.
+
+## Tests
+
+`uv run --with pytest==8.4.2 python -m pytest -q`. pytest is deliberately not a
+dependency group: the Dockerfile's `uv sync --frozen` would install it into the
+image.
 
 ## Layout
 

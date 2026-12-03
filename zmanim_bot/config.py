@@ -1,4 +1,10 @@
-from pydantic import BaseSettings, Field, validator
+import re
+
+from pydantic import BaseSettings, Field, root_validator, validator
+
+# Telegram's allowed alphabet for setWebhook's secret_token (1-256 chars); 32+
+# so a guessable value is refused.
+WEBHOOK_SECRET_RE = re.compile(r'[A-Za-z0-9_-]{32,256}')
 
 
 class Config(BaseSettings):
@@ -12,6 +18,11 @@ class Config(BaseSettings):
 
     IS_PROD: bool = Field(False, env='IS_PROD')
     WEBHOOK_PATH: str = Field('/zmanim_bot', env='WEBHOOK_PATH')
+    # Shared secret Telegram sends in X-Telegram-Bot-Api-Secret-Token with every
+    # webhook update. Required in prod: without it anyone who knows the webhook
+    # URL can post forged updates as any user. Generate with
+    # `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+    WEBHOOK_SECRET: str | None = Field(None, env='WEBHOOK_SECRET')
 
     LANGUAGE_LIST: list[str] = Field(['English', 'Русский', 'עברית'])
     LANGUAGE_SHORTCUTS: dict[str, str] = Field({
@@ -71,6 +82,13 @@ class Config(BaseSettings):
         if isinstance(report_admin_list, str):
             return [int(i.strip()) for i in report_admin_list.split(',')]
         return report_admin_list
+
+    @root_validator(skip_on_failure=True)
+    def require_webhook_secret_in_prod(cls, values):
+        secret = values.get('WEBHOOK_SECRET')
+        if values.get('IS_PROD') and not (secret and WEBHOOK_SECRET_RE.fullmatch(secret)):
+            raise ValueError('IS_PROD needs WEBHOOK_SECRET: 32-256 chars of A-Z, a-z, 0-9, _ or -')
+        return values
 
 
 config = Config()
