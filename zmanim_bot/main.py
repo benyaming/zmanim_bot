@@ -11,6 +11,7 @@ from zmanim_bot.miniapp.api import register_miniapp_api
 from zmanim_bot.misc import dp, logger, bot
 from zmanim_bot.texts.commands import commands
 from zmanim_bot.utils import ensure_mongo_index
+from zmanim_bot.web_app import make_web_app
 from zmanim_bot.webhook_guard import make_webhook_guard, register_webhook_secret
 
 sentry_sdk.init(dsn=config.SENTRY_KEY, integrations=[AioHttpIntegration()])
@@ -24,7 +25,7 @@ _dev_api_runner: web.AppRunner | None = None
 async def _start_dev_miniapp_api():
     """Serve the mini-app API in polling (dev) mode, which has no webhook server."""
     global _dev_api_runner
-    app = web.Application()
+    app = make_web_app()
     register_miniapp_api(app, MINIAPP_API_PATH)
     _dev_api_runner = web.AppRunner(app)
     await _dev_api_runner.setup()
@@ -64,7 +65,7 @@ if __name__ == '__main__':
     if config.IS_PROD:
         # The mini-app API rides on the same aiohttp server as the webhook
         # (start_webhook can't take a prebuilt app, so set_webhook + run_app).
-        app = web.Application(middlewares=[make_webhook_guard(config.WEBHOOK_PATH, config.WEBHOOK_SECRET)])
+        app = make_web_app(middlewares=[make_webhook_guard(config.WEBHOOK_PATH, config.WEBHOOK_SECRET)])
         register_miniapp_api(app, MINIAPP_API_PATH)
         executor = set_webhook(dp, config.WEBHOOK_PATH, on_startup=on_start, web_app=app)
         executor.run_app()

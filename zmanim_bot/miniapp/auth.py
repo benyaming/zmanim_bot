@@ -38,7 +38,8 @@ def validate_init_data(init_data: str, bot_token: str) -> dict | None:
     check_string = '\n'.join(f'{key}={value}' for key, value in sorted(fields.items()))
     secret_key = hmac.new(b'WebAppData', bot_token.encode(), hashlib.sha256).digest()
     expected_hash = hmac.new(secret_key, check_string.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected_hash, received_hash):
+    # As bytes: compare_digest raises on a non-ASCII string instead of refusing it.
+    if not hmac.compare_digest(expected_hash.encode(), received_hash.encode('utf-8', 'replace')):
         return None
 
     try:
@@ -80,7 +81,8 @@ def validate_login_widget(data: dict, bot_token: str) -> dict | None:
     check_string = '\n'.join(f'{key}={fields[key]}' for key in sorted(fields))
     secret_key = hashlib.sha256(bot_token.encode()).digest()
     expected_hash = hmac.new(secret_key, check_string.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected_hash, received_hash):
+    # As bytes: compare_digest raises on a non-ASCII string instead of refusing it.
+    if not hmac.compare_digest(expected_hash.encode(), received_hash.encode('utf-8', 'replace')):
         return None
 
     try:
