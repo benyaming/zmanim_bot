@@ -50,7 +50,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from aiogram import types
-from aiohttp import BodyPartReader, web
+from aiohttp import web
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
@@ -64,6 +64,7 @@ from zmanim_bot.texts.single import buttons, messages
 from zmanim_bot.texts.single import zmanim as zmanim_texts
 
 from .auth import validate_init_data, validate_login_widget, verify_google_id_token
+from .export_form import ExportForm
 from .metrics import track_miniapp_event
 
 CL_OFFSET_MIN = 1
@@ -447,44 +448,19 @@ async def handle_sync(request: web.Request) -> web.Response:
     return web.json_response(await _profile_payload(user))
 
 
-async def _read_part(part: BodyPartReader, max_size: int) -> bytes:
-    """A form part's content, or 413 past `max_size` — client_max_size doesn't
-    govern multipart."""
-    chunks = []
-    size = 0
-    while True:
-        chunk = await part.read_chunk(64 * 1024)
-        if not chunk:
-            return b''.join(chunks)
-        size += len(chunk)
-        if size > max_size:
-            raise web.HTTPRequestEntityTooLarge(max_size=max_size, actual_size=size)
-        chunks.append(chunk)
-
-
 async def handle_export(request: web.Request) -> web.Response:
     """Relay an export file to the user's chat — the Telegram webview can't
     download files, so the mini app posts them here (multipart: init_data
     field, then the file part) and the bot delivers as a document.
 
-    The order is part of the contract: init_data is checked as soon as it
-    arrives and must come first, so a stranger's file is never held in memory."""
-    if not (request.content_type or '').startswith('multipart/'):
-        raise web.HTTPBadRequest(reason='multipart/form-data expected')
-
-    reader = await request.multipart()
-    part = await reader.next()
-    if not isinstance(part, BodyPartReader) or part.name != 'init_data':
-        raise web.HTTPUnauthorized(reason='init_data must be the first part')
-    init_data = await _read_part(part, MAX_INIT_DATA_BYTES)
+    The order is part of the contract: init_data comes first and is checked
+    before reading on, so a stranger's file is never held in memory."""
+    form = ExportForm(request)
+    _, init_data = await form.read_part('init_data', MAX_INIT_DATA_BYTES)
     user = await _user_from_init_data(init_data.decode('utf-8', 'replace'))
 
-    filename = None
-    content = None
-    async for part in reader:
-        if isinstance(part, BodyPartReader) and part.name == 'file':
-            filename = (part.filename or 'export').rsplit('/', 1)[-1][:120]
-            content = await _read_part(part, MAX_EXPORT_BYTES)
+    filename, content = await form.read_part('file', MAX_EXPORT_BYTES)
+    filename = (filename or 'export').rsplit('/', 1)[-1][:120]
     if not content or not filename:
         raise web.HTTPBadRequest(reason='Missing file')
 
