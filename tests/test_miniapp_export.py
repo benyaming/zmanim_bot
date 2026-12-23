@@ -4,20 +4,23 @@ Forms are written out by hand, in the shape a browser sends them, so that a
 part can also be malformed in ways no client library would produce.
 """
 import asyncio
+import gzip
 import hashlib
 import hmac
 import json
 import time
+import zlib
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
-from aiohttp import StreamReader, web
+from aiohttp import StreamReader
 from aiohttp.test_utils import TestClient, TestServer
 
 from zmanim_bot.config import config
 from zmanim_bot.miniapp import api
 from zmanim_bot.miniapp.export_form import MAX_PART_HEADERS_BYTES, READ_SIZE, ExportForm
+from zmanim_bot.web_app import make_web_app
 
 PREFIX = '/zmanim_bot/miniapp'
 ORIGIN = 'https://calendar.example'
@@ -73,23 +76,22 @@ def relay(monkeypatch):
     monkeypatch.setattr(api, 'bot', SimpleNamespace(send_document=send_document))
     monkeypatch.setattr(api, 'track_miniapp_event', track)
 
-    async def post(body, content_type):
-        app = web.Application()
+    async def post(body, headers):
+        app = make_web_app()
         api.register_miniapp_api(app, PREFIX)
         server = TestServer(app)
         # After a refusal aiohttp drains the rest of the body for 10 s by default.
         await server.start_server(lingering_time=0.1)
         async with TestClient(server) as client:
             monkeypatch.setattr(StreamReader, 'read', counting_read)
-            headers = {'Content-Type': content_type, 'Origin': ORIGIN}
-            async with client.post(f'{PREFIX}/export', data=body, headers=headers) as resp:
+            async with client.post(f'{PREFIX}/export', data=body, headers={'Origin': ORIGIN, **headers}) as resp:
                 monkeypatch.setattr(StreamReader, 'read', read)
                 # The site cannot even see the status of an answer without this header.
                 assert resp.headers['Access-Control-Allow-Origin'] == ORIGIN
                 return resp.status
 
-    def run(*parts: bytes, content_type: str = f'multipart/form-data; boundary={B}'):
-        return asyncio.run(post(b''.join(parts), content_type)), sum(taken), sent
+    def run(*parts: bytes, content_type: str = f'multipart/form-data; boundary={B}', **headers: str):
+        return asyncio.run(post(b''.join(parts), {'Content-Type': content_type, **headers})), sum(taken), sent
 
     return run
 
@@ -165,6 +167,26 @@ def test_the_length_a_part_claims_is_ignored(relay, length):
 )
 def test_another_content_type_is_a_bad_request(relay, content_type):
     status, _read, sent = relay(GOOD, _file(), END, content_type=content_type)
+    assert (status, sent) == (400, [])
+
+
+@pytest.mark.parametrize(('encoding', 'pack'), [('gzip', gzip.compress), ('deflate', zlib.compress)])
+def test_a_compressed_body_is_not_unpacked(relay, encoding, pack):
+    # The same form is delivered when it is not compressed, so 400 means it was read as it came.
+    status, read, sent = relay(pack(GOOD + _file(b'x' * 500_000) + END), **{'Content-Encoding': encoding})
+    assert (status, sent) == (400, [])
+    assert read < 100_000
+
+
+@pytest.mark.parametrize(
+    'disposition',
+    ['name=', 'name="init_data"; filename=', 'name="init_data"; filename*0="it\'s"',
+     'name="init_data"; filename*0*=nope\'\'%41', 'name="init_data"; filename*0*=utf-8\'\'%ff',
+     'name="init_data"; name="x"', ''],
+)
+def test_a_malformed_part_header_is_a_bad_request(relay, disposition):
+    part = f'--{B}\r\nContent-Disposition: form-data; {disposition}\r\n\r\n'.encode() + _init_data() + b'\r\n'
+    status, _read, sent = relay(part, _file(), END)
     assert (status, sent) == (400, [])
 
 
